@@ -8,6 +8,7 @@ export const THEME_IDS = [
   'developer',
   'elegant',
   'dark-document',
+  'editorial',
 ] as const;
 export type ThemeId = (typeof THEME_IDS)[number];
 
@@ -82,7 +83,40 @@ export interface DocumentRecord {
   pageSize: PageSize;
   createdAt: number;
   updatedAt: number;
+  layout?: Partial<PrintLayout>;
+  images?: Record<string, LocalImage>;
 }
+
+export const marginSides = ['top', 'right', 'bottom', 'left'] as const;
+export type Margins = Record<(typeof marginSides)[number], number>;
+const marginSchema = z.number().min(0).max(50);
+const marginsSchema = z.object({ top: marginSchema, right: marginSchema, bottom: marginSchema, left: marginSchema });
+const printLayoutSchema = z.object({
+  margins: marginsSchema,
+  pageNumbers: z.boolean(),
+  showPageBreaks: z.boolean(),
+  repeatTableHeaders: z.boolean(),
+});
+export type PrintLayout = z.infer<typeof printLayoutSchema>;
+const localImageSchema = z.object({
+  data: z.string().regex(/^data:image\/(png|jpeg|gif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/).max(15_000_000),
+  width: z.number().int().positive().max(50_000),
+  height: z.number().int().positive().max(50_000),
+});
+export type LocalImage = z.infer<typeof localImageSchema>;
+export const localImagesSchema = z.record(z.string().regex(/^mark2pdf-images\/[a-z0-9-]+$/i), localImageSchema);
+
+export function resolvePrintLayout(layout: DocumentRecord['layout'], padding: number): PrintLayout {
+  return {
+    margins: { top: padding, right: padding, bottom: padding, left: padding },
+    pageNumbers: false,
+    showPageBreaks: true,
+    repeatTableHeaders: true,
+    ...layout,
+  };
+}
+
+export const PAGE_BREAK = '<!-- pagebreak -->';
 
 export interface DocumentMeta {
   id: string;
@@ -140,6 +174,8 @@ export const documentRecordSchema = z.object({
   pageSize: z.enum(PAGE_SIZES),
   createdAt: z.number(),
   updatedAt: z.number(),
+  layout: printLayoutSchema.partial().optional(),
+  images: localImagesSchema.optional(),
 });
 
 export const preferencesSchema = z.object({

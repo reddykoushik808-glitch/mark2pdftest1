@@ -16,9 +16,17 @@ import {
 
 export type PreferencesRow = WorkspacePreferences & { key: string };
 
+export interface DocumentVersion {
+  id: string;
+  documentId: string;
+  savedAt: number;
+  snapshot: DocumentRecord;
+}
+
 export class Make2PdfDatabase extends Dexie {
   documents!: Table<DocumentRecord, string>;
   preferences!: Table<PreferencesRow, string>;
+  versions!: Table<DocumentVersion, string>;
 
   constructor(name = 'make2pdf-studio') {
     super(name);
@@ -26,6 +34,7 @@ export class Make2PdfDatabase extends Dexie {
       documents: 'id, updatedAt, name',
       preferences: 'key',
     });
+    this.version(2).stores({ versions: 'id, documentId' });
   }
 }
 
@@ -45,6 +54,8 @@ export function createDocument(partial: Partial<DocumentRecord> = {}): DocumentR
     pageSize: partial.pageSize ?? 'A4',
     createdAt: partial.createdAt ?? now,
     updatedAt: partial.updatedAt ?? now,
+    layout: partial.layout,
+    images: partial.images,
   };
 }
 
@@ -74,11 +85,52 @@ export async function getDocument(id: string): Promise<DocumentRecord | null> {
 
 export async function putDocument(doc: DocumentRecord): Promise<void> {
   const parsed = documentRecordSchema.parse(doc);
-  await db.documents.put(parsed);
+  await db.transaction('rw', db.documents, db.versions, async () => {
+    const previous = await db.documents.get(parsed.id);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(parsed)) {
+      const versions = await listVersions(parsed.id);
+      if (!versions.length || Date.now() - versions[0].savedAt >= 60_000) {
+        await addSnapshot(previous);
+        await db.versions.bulkDelete(versions.slice(19).map(version => version.id));
+      }
+    }
+    await db.documents.put(parsed);
+  });
 }
 
 export async function deleteDocument(id: string): Promise<void> {
-  await db.documents.delete(id);
+  await db.transaction('rw', db.documents, db.versions, async () => {
+    await db.documents.delete(id);
+    await db.versions.where('documentId').equals(id).delete();
+  });
+}
+
+export async function listVersions(id: string): Promise<DocumentVersion[]> {
+  const versions = await db.versions.where('documentId').equals(id).toArray();
+  return versions.sort((first, second) => second.savedAt - first.savedAt);
+}
+
+export async function addSnapshot(doc: DocumentRecord): Promise<void> {
+  await db.versions.add({
+    id: makeId(),
+    documentId: doc.id,
+    savedAt: Date.now(),
+    snapshot: documentRecordSchema.parse(doc),
+  });
+}
+
+export async function importProject(snapshot: DocumentRecord, versions: DocumentVersion[]) {
+  const doc = createDocument({ ...snapshot, id: makeId(), createdAt: undefined, updatedAt: undefined });
+  await db.transaction('rw', db.documents, db.versions, async () => {
+    await db.documents.add(documentRecordSchema.parse(doc));
+    await db.versions.bulkAdd(versions.map(version => ({
+      ...version,
+      id: makeId(),
+      documentId: doc.id,
+      snapshot: { ...version.snapshot, id: doc.id },
+    })));
+  });
+  return doc;
 }
 
 export async function duplicateDocument(id: string): Promise<DocumentRecord | null> {
@@ -125,7 +177,7 @@ export async function ensureInitialDocument(): Promise<{
     const sample = createDocument({
       name: 'README.md',
       content: SAMPLE_README,
-      themeId: 'modern',
+      themeId: 'editorial',
       overrides: {},
       customCss: `/* Scoped to the document preview only */
 blockquote {

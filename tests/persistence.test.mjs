@@ -2,7 +2,10 @@ import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addSnapshot,
   createDocument,
+  importProject,
+  listVersions,
   deleteDocument,
   duplicateDocument,
   ensureInitialDocument,
@@ -45,6 +48,22 @@ test('duplicates a document with a distinct id and name', async () => {
   assert.equal(copy.content, '# Spec');
   await deleteDocument(doc.id);
   await deleteDocument(copy.id);
+});
+
+test('imports a project and its versions without overwriting the original', async () => {
+  const original = createDocument({ name: 'Project.md', content: 'Draft', layout: { pageNumbers: true } });
+  await putDocument(original);
+  await addSnapshot(original);
+  const updated = { ...original, content: 'Final' };
+  await putDocument(updated);
+  const copy = await importProject(updated, await listVersions(original.id));
+  assert.notEqual(copy.id, original.id);
+  assert.equal((await getDocument(copy.id))?.layout?.pageNumbers, true);
+  assert.equal((await listVersions(copy.id))[0].snapshot.content, 'Draft');
+  assert.equal((await getDocument(original.id))?.content, 'Final');
+  await deleteDocument(copy.id);
+  assert.deepEqual(await listVersions(copy.id), []);
+  await deleteDocument(original.id);
 });
 
 test('persists workspace preferences with validation', async () => {

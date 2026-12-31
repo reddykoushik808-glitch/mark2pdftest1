@@ -34,6 +34,22 @@ export const DEFAULT_TOKENS: DocumentTokens = {
 };
 
 export const THEME_PRESETS: Record<ThemeId, ThemePreset> = {
+  editorial: {
+    id: 'editorial',
+    name: 'Editorial',
+    description: 'Georgia typography, sage accents, and warm table headers.',
+    tokens: {
+      ...DEFAULT_TOKENS,
+      fontFamily: 'Georgia, "Times New Roman", serif',
+      headingScale: 1.36,
+      lineHeight: 1.55,
+      accent: '#587252',
+      link: '#46634c',
+      quoteAccent: '#587252',
+      border: '#d9d3c7',
+      tableHeaderBg: '#eee8dd',
+    },
+  },
   classic: {
     id: 'classic',
     name: 'Classic',

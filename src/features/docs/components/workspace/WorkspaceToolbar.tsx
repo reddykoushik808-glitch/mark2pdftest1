@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, CircleHelp, CloudOff, Copy, FilePlus2, Files, Loader2, Moon, PanelRight, Sun, Trash2, Upload } from 'lucide-react';
+import type { PublishingView } from './PublishingDialogs';
 import DocumentTitle from '../document_title';
 import { useDocumentStore } from '../../store/document-store';
 import type { ExportKind } from '../../types/document';
@@ -10,9 +11,10 @@ interface Props {
   onImportClick: () => void;
   onExport: (kind: ExportKind) => void;
   onToggleInspector: () => void;
+  onPublishing: (view: PublishingView) => void;
 }
 
-export function WorkspaceToolbar({ onImportClick, onExport, onToggleInspector }: Props) {
+export function WorkspaceToolbar({ onImportClick, onExport, onToggleInspector, onPublishing }: Props) {
   const doc = useDocumentStore(s => s.document);
   const documents = useDocumentStore(s => s.documents);
   const status = useDocumentStore(s => s.saveStatus);
@@ -36,12 +38,12 @@ export function WorkspaceToolbar({ onImportClick, onExport, onToggleInspector }:
   return <header className="studio-header" ref={root}>
     <div className="header-identity">
       <span className="studio-mark" aria-hidden="true">M</span>
-      <span className="brand-wordmark">Markdown to PDF</span>
+      <span className="brand-wordmark">MARK2PDF</span>
       <span className="header-divider"/>
-      <div className="document-chip"><DocumentTitle key={doc.id} title={doc.name} mutater={setName}/></div>
+      <div className="document-chip"><DocumentTitle key={doc.id + ':' + doc.name} title={doc.name} mutater={setName}/></div>
       <span className="save-pill" aria-live="polite">
         {status === 'saving' ? <Loader2 size={12} className="animate-spin"/> : status === 'error' ? <CloudOff size={12}/> : <Check size={12}/>}
-        {status === 'saving' ? 'Saving' : status === 'error' ? 'Save failed' : 'Saved'}
+        {status === 'saving' ? 'Saving' : status === 'error' ? 'Save failed' : 'Saved locally'}
       </span>
     </div>
     <div className="header-actions">
@@ -51,6 +53,9 @@ export function WorkspaceToolbar({ onImportClick, onExport, onToggleInspector }:
           <div className="header-menu-title">Local documents</div>
           <button onClick={() => run(() => void create())}><FilePlus2 size={15}/> New document</button>
           <button onClick={() => run(onImportClick)}><Upload size={15}/> Import Markdown</button>
+          <button onClick={() => run(() => onPublishing('Templates'))}>Templates</button>
+          <button onClick={() => run(() => onPublishing('History'))}>Version history</button>
+          <button onClick={() => run(() => onPublishing('Backups'))}>Project backups</button>
           <button onClick={() => run(() => void duplicate())}><Copy size={15}/> Duplicate current</button>
           <button className="danger" onClick={() => run(() => { if (window.confirm('Delete the current local document?')) void remove(); })}><Trash2 size={15}/> Delete current</button>
           <ul className="doc-list">{documents.map(item => <li key={item.id}><button aria-current={item.id === doc.id ? 'true' : undefined} onClick={() => run(() => void select(item.id))}>{item.name}</button></li>)}</ul>
@@ -68,6 +73,7 @@ export function WorkspaceToolbar({ onImportClick, onExport, onToggleInspector }:
           <button onClick={() => run(() => onExport('pdf'))}>Export PDF</button>
           <button onClick={() => run(() => onExport('docx'))}>Export Word (.docx)</button>
           <button onClick={() => run(() => onExport('md'))}>Download Markdown (.md)</button>
+          <button onClick={() => run(() => onPublishing('Batch export'))}>Batch export</button>
         </div>}
       </div>
     </div>

@@ -41,6 +41,8 @@ export interface EditorCommands {
   undo: () => void;
   redo: () => void;
   find: () => void;
+  insert: (text: string) => void;
+  goToLine: (line: number) => void;
   format: (before: string, after?: string, linePrefix?: boolean) => void;
 }
 
@@ -57,7 +59,7 @@ const editorSyntax = HighlightStyle.define([
   { tag: tags.heading1, color: "#145332", fontWeight: "700" },
   { tag: tags.heading2, color: "#376a4d", fontWeight: "700" },
   { tag: tags.strong, color: "#263b30", fontWeight: "700" },
-  { tag: tags.emphasis, color: "#66548a", fontStyle: "italic" },
+  { tag: tags.emphasis, color: "#685945", fontStyle: "italic" },
   { tag: tags.link, color: "#176741", textDecoration: "underline" },
   { tag: tags.url, color: "#28775b" },
   { tag: tags.monospace, color: "#547644" },
@@ -69,7 +71,7 @@ const editorSyntax = HighlightStyle.define([
 
 const lightEditorTheme = EditorView.theme(
   {
-    "&": { backgroundColor: "#fafbf8", color: "#263b30", height: "100%" },
+    "&": { backgroundColor: "#ffffff", color: "#263b30", height: "100%" },
     ".cm-scroller": {
       fontFamily: 'var(--font-code)',
       lineHeight: "1.65",
@@ -77,7 +79,7 @@ const lightEditorTheme = EditorView.theme(
     },
     ".cm-content": { padding: "16px 12px 48px 8px", caretColor: "#376a4d" },
     ".cm-gutters": {
-      backgroundColor: "#fafbf8",
+      backgroundColor: "#ffffff",
       color: "#87958a",
       borderRight: "1px solid #dce3d9",
     },
@@ -184,6 +186,18 @@ export default function CodeMirrorEditor({
         },
         find: () => {
           if (view.current) openSearchPanel(view.current);
+        },
+        insert: (text) => {
+          const editor = view.current;
+          editor?.dispatch(editor.state.replaceSelection(text));
+          editor?.focus();
+        },
+        goToLine: (line) => {
+          const editor = view.current;
+          if (!editor) return;
+          const anchor = editor.state.doc.line(Math.max(1, Math.min(line, editor.state.doc.lines))).from;
+          editor.dispatch({ selection: { anchor }, scrollIntoView: true });
+          editor.focus();
         },
         format: (before, after = "", linePrefix = false) => {
           const editor = view.current;

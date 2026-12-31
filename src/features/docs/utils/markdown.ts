@@ -12,7 +12,7 @@ Make 2 PDF is a free, browser-based Markdown studio built for developers and AI 
 ## Features
 
 - **Live document preview** with real paper proportions
-- **Design inspector** with seven themes and fine-grained design tokens
+- **Design inspector** with document themes and fine-grained design controls
 - **CodeMirror 6 editor** with syntax highlighting, folding, search, and shortcuts
 - **Export to PDF** via native browser printing (vector, searchable text)
 - **Export to DOCX** as a real editable Word document
@@ -46,7 +46,7 @@ Then open **http://localhost:3000** in your browser.
 | Option | Description | Default |
 | --- | --- | --- |
 | Page size | A4 or US Letter | A4 |
-| Theme | Classic, Modern, Minimal, Academic, Developer, Elegant, Dark | Modern |
+| Theme | Editorial, Classic, Modern, Minimal, Academic, Technical, Elegant, Dark | Editorial |
 | Page padding | Margin applied to the printed page | 18mm |
 | Custom CSS | Scoped exclusively to the document preview | None |
 
@@ -65,8 +65,8 @@ Made with care for clean documents. [Learn more about Markdown](https://commonma
 export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   appTheme: 'light',
   tabOrder: ['editor', 'preview', 'design'],
-  editorWidth: 42,
-  previewWidth: 33,
+  editorWidth: 31,
+  previewWidth: 44,
   inspectorCollapsed: false,
   activeMobileTab: 'editor',
   activeSection: 'themes',
@@ -78,6 +78,7 @@ export const sanitizeSchema: typeof defaultSchema = {
   attributes: {
     ...defaultSchema.attributes,
     table: [...(defaultSchema.attributes?.table ?? []), ['className', 'doc-file-table']],
+    hr: [['className', 'manual-page-break']],
   },
   protocols: {
     ...defaultSchema.protocols,

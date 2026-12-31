@@ -9,7 +9,7 @@ const CodeMirrorEditor = dynamic(() => import('../codemirror_editor'), {
   ssr: false,
   loading: () => (
     <div
-      className="flex h-full items-center justify-center bg-[#1e1f20] text-xs text-[#a8a9ad]"
+      className="flex h-full items-center justify-center bg-[var(--gs-surface)] text-xs text-[var(--gs-text-secondary)]"
       role="status"
     >
       Loading editor…

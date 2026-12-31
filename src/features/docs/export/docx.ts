@@ -1,9 +1,9 @@
 'use client';
 
 import { toSafeFilename } from '../utils/markdown';
-import type { DocumentTokens, PageSize } from '../types/document';
+import type { DocumentRecord, DocumentTokens, PageSize } from '../types/document';
 
-function download(blob: Blob, filename: string): void {
+export function download(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -19,13 +19,14 @@ export async function exportDocx(
   markdown: string,
   name: string,
   tokens: DocumentTokens,
-  pageSize: PageSize
+  pageSize: PageSize,
+  options?: Pick<DocumentRecord, 'layout' | 'images'>
 ): Promise<void> {
   const [{ buildDocument }, { Packer }] = await Promise.all([
     import('./markdown-to-docx'),
     import('docx'),
   ]);
-  const docxDocument = buildDocument(markdown, tokens, pageSize);
+  const docxDocument = buildDocument(markdown, tokens, pageSize, options);
   const blob = await Packer.toBlob(docxDocument);
   download(blob, toSafeFilename(name, 'docx'));
 }

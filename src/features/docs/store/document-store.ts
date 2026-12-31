@@ -14,6 +14,8 @@ import {
   extractDocumentName,
 } from '../utils/markdown';
 import type {
+  LocalImage,
+  PrintLayout,
   DocumentMeta,
   DocumentRecord,
   InspectorSection,
@@ -43,6 +45,11 @@ interface DocumentStore {
   notify: (message: string | null) => void;
 
   setContent: (content: string) => void;
+  setLayout: (layout: Partial<PrintLayout>) => void;
+  addImage: (path: string, image: LocalImage) => void;
+  openProject: (doc: DocumentRecord) => Promise<void>;
+  restoreVersion: (snapshot: DocumentRecord) => void;
+  applyPreset: (themeId: ThemeId, overrides: TokenOverrides) => void;
   setName: (name: string) => void;
   setTheme: (themeId: ThemeId) => void;
   setTokenOverride: <K extends keyof DocumentTokens>(
@@ -59,7 +66,7 @@ interface DocumentStore {
   renameDocument: (id: string, name: string) => Promise<void>;
   deleteCurrentDocument: () => Promise<void>;
   duplicateCurrentDocument: () => Promise<void>;
-  importMarkdown: (name: string, content: string) => Promise<void>;
+  importMarkdown: (name: string, content: string, images?: DocumentRecord['images']) => Promise<void>;
   saveNow: () => Promise<void>;
 
   setAppTheme: (appTheme: WorkspacePreferences['appTheme']) => void;
@@ -81,12 +88,21 @@ const initialDocument = createDocument({
 export const useDocumentStore = create<DocumentStore>((set, get) => {
   const persistDocument = async () => {
     try {
-      await putDocument(get().document);
-      set({ saveStatus: 'saved', documents: await listDocuments() });
+      const snapshot = get().document;
+      await putDocument(snapshot);
+      const documents = await listDocuments();
+      set(state => state.document === snapshot ? { saveStatus: 'saved', documents } : { documents });
     } catch {
       set({ saveStatus: 'error' });
       get().notify('Local save failed. Export your document to keep a copy.');
     }
+  };
+
+  const flushDocumentSave = async () => {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    await persistDocument();
   };
 
   const scheduleDocumentSave = () => {
@@ -154,6 +170,24 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
       updateDocument((doc) => ({ ...doc, content }));
     },
 
+    setLayout: (layout) =>
+      updateDocument(doc => ({ ...doc, layout: { ...doc.layout, ...layout } })),
+
+    addImage: (path, image) =>
+      updateDocument(doc => ({ ...doc, images: { ...doc.images, [path]: image } })),
+
+    openProject: async (doc) => {
+      await flushDocumentSave();
+      set({ document: doc, documents: await listDocuments(), saveStatus: 'saved' });
+    },
+
+    restoreVersion: snapshot => updateDocument(doc => ({
+      ...snapshot, id: doc.id, createdAt: doc.createdAt,
+    })),
+
+    applyPreset: (themeId, overrides) =>
+      updateDocument(doc => ({ ...doc, themeId, overrides })),
+
     setName: (name) => {
       const clean = name.trim() || 'Untitled.md';
       if (clean === get().document.name) return;
@@ -187,6 +221,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
 
     createNewDocument: async () => {
       try {
+        await flushDocumentSave();
         const doc = createDocument({
           name: 'Untitled.md',
           content: '# Untitled Document\n\nStart writing Markdown here.\n',
@@ -207,14 +242,10 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
 
     selectDocument: async (id) => {
       try {
+        if (id === get().document.id) return;
+        await flushDocumentSave();
         const doc = await getDocument(id);
-        if (!doc) return;
-        if (saveTimer) {
-          clearTimeout(saveTimer);
-          saveTimer = null;
-          await persistDocument();
-        }
-        set({ document: doc, saveStatus: 'saved' });
+        if (doc) set({ document: doc, saveStatus: 'saved' });
       } catch {
         get().notify('Could not open this document.');
       }
@@ -239,6 +270,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
 
     deleteCurrentDocument: async () => {
       try {
+        await flushDocumentSave();
         const id = get().document.id;
         await deleteDocument(id);
         let docs = await listDocuments();
@@ -274,7 +306,8 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
       }
     },
 
-    importMarkdown: async (name, content) => {
+    importMarkdown: async (name, content, images) => {
+      await flushDocumentSave();
       const derived = name
         ? name.replace(/\.(md|markdown)$/i, '') + '.md'
         : extractDocumentName(content);
@@ -286,6 +319,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
           pageSize: get().document.pageSize,
           overrides: {},
           customCss: '',
+          images,
         });
         await putDocument(doc);
         set({
@@ -300,6 +334,7 @@ export const useDocumentStore = create<DocumentStore>((set, get) => {
           ...doc,
           name: derived,
           content,
+          images,
         }));
         get().notify('Imported file into the editor (local save unavailable).');
       }

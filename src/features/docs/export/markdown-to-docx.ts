@@ -1,11 +1,15 @@
-import { unified } from 'unified';
-import remarkParse from 'remark-parse';
-import remarkGfm from 'remark-gfm';
+import { parseMarkdownAst } from '../utils/publishing';
+export { parseMarkdownAst } from '../utils/publishing';
 import {
   BorderStyle,
   Document,
   ExternalHyperlink,
   HeadingLevel,
+  Footer,
+  ImageRun,
+  PageBreak,
+  PageNumber,
+  AlignmentType,
   Packer,
   Paragraph,
   ShadingType,
@@ -23,12 +27,11 @@ import type {
   ListItem,
   Paragraph as MdastParagraph,
   PhrasingContent,
-  Root,
   Table as MdastTable,
 } from 'mdast';
 import { safeHref } from '../utils/markdown';
-import { remarkFileTables } from '../utils/file-tables';
-import type { DocumentTokens, PageSize } from '../types/document';
+import { resolvePrintLayout, type DocumentRecord, type DocumentTokens, type PageSize } from '../types/document';
+import { PAGE_WIDTH_MM } from '../themes/tokens';
 
 type Child = BlockContent | DefinitionContent;
 
@@ -52,10 +55,13 @@ function halfPoints(pt: number): number {
   return Math.max(8, Math.round(pt * 2));
 }
 
-/** Parse Markdown into an mdast tree (pure, works in Node and browser). */
-export function parseMarkdownAst(markdown: string): Root {
-  const processor = unified().use(remarkParse).use(remarkGfm).use(remarkFileTables);
-  return processor.runSync(processor.parse(markdown));
+type WordOptions = Pick<DocumentRecord, 'images' | 'layout'>;
+type Run = TextRun | ExternalHyperlink | ImageRun;
+interface ExportContext {
+  images: DocumentRecord['images'];
+  maxImageWidth: number;
+  maxImageHeight: number;
+  repeatTableHeaders: boolean;
 }
 
 interface RunContext {
@@ -64,6 +70,7 @@ interface RunContext {
   strike?: boolean;
   code?: boolean;
   color?: string;
+  output?: ExportContext;
   size?: number;
 }
 
@@ -71,8 +78,8 @@ function inlineRuns(
   nodes: PhrasingContent[],
   tokens: DocumentTokens,
   context: RunContext = {}
-): Array<TextRun | ExternalHyperlink> {
-  const result: Array<TextRun | ExternalHyperlink> = [];
+): Run[] {
+  const result: Run[] = [];
   for (const node of nodes) {
     switch (node.type) {
       case 'text':
@@ -122,7 +129,7 @@ function inlineRuns(
         });
         const runs = children.filter((c): c is TextRun => c instanceof TextRun);
         if (href !== '#' && runs.length) {
-          result.push(new ExternalHyperlink({ link: href, children: runs }));
+          result.push(new ExternalHyperlink({ link: href, children: runs }), ...children.filter(child => child instanceof ImageRun));
         } else {
           result.push(...children);
         }
@@ -130,6 +137,18 @@ function inlineRuns(
       }
       case 'image': {
         const alt = node.alt || node.title || 'Image';
+        const image = context.output?.images?.[node.url];
+        if (image && context.output) {
+          const type = image.data.slice(11, image.data.indexOf(';')) as 'png' | 'jpeg' | 'gif' | 'bmp';
+          const width = Math.max(1, Math.floor(Math.min(image.width, context.output.maxImageWidth, context.output.maxImageHeight * image.width / image.height)));
+          result.push(new ImageRun({
+            type: type === 'jpeg' ? 'jpg' : type,
+            data: Uint8Array.from(atob(image.data.split(',')[1]), character => character.charCodeAt(0)),
+            transformation: { width, height: Math.max(1, Math.round(width * image.height / image.width)) },
+            altText: { name: alt, title: alt, description: node.alt ?? '' },
+          }));
+          break;
+        }
         result.push(
           new TextRun({
             text: `[Image: ${alt}${safeHref(node.url) !== '#' ? ` — ${node.url}` : ''}]`,
@@ -174,6 +193,7 @@ function headingFontSize(depth: number, tokens: DocumentTokens): number {
 function convertBlocks(
   children: Child[],
   tokens: DocumentTokens,
+  output: ExportContext,
   listLevel = 0
 ): Array<Paragraph | Table> {
   const blocks: Array<Paragraph | Table> = [];
@@ -184,6 +204,7 @@ function convertBlocks(
         const heading = node as Heading;
         blocks.push(
           new Paragraph({
+            keepNext: true,
             heading: HEADING_LEVELS[heading.depth] ?? HeadingLevel.HEADING_6,
             spacing: {
               before: Math.round(tokens.headingSpacing * PX_TO_TWIPS),
@@ -192,6 +213,7 @@ function convertBlocks(
               lineRule: 'auto',
             },
             children: inlineRuns(heading.children, tokens, {
+              output,
               color: tokens.heading,
               bold: true,
               size: Math.min(30, headingFontSize(heading.depth, tokens)),
@@ -205,7 +227,7 @@ function convertBlocks(
         blocks.push(
           new Paragraph({
             ...paragraphOptions(tokens),
-            children: inlineRuns(paragraph.children, tokens),
+            children: inlineRuns(paragraph.children, tokens, { output }),
           })
         );
         break;
@@ -225,11 +247,11 @@ function convertBlocks(
                     space: 8,
                   },
                 },
-                children: inlineRuns((child as MdastParagraph).children, tokens),
+                children: inlineRuns((child as MdastParagraph).children, tokens, { output }),
               })
             );
           } else {
-            blocks.push(...convertBlocks([child], tokens));
+            blocks.push(...convertBlocks([child], tokens, output));
           }
         }
         break;
@@ -283,17 +305,17 @@ function convertBlocks(
                     font: tokens.fontFamily,
                     size: halfPoints(tokens.fontSize),
                   }),
-                  ...inlineRuns((first as MdastParagraph).children, tokens),
+                  ...inlineRuns((first as MdastParagraph).children, tokens, { output }),
                 ],
               })
             );
           } else if (first) {
             blocks.push(
-              ...convertBlocks([first], tokens, listLevel + 1)
+              ...convertBlocks([first], tokens, output, listLevel + 1)
             );
           }
           if (rest.length) {
-            blocks.push(...convertBlocks(rest, tokens, listLevel + 1));
+            blocks.push(...convertBlocks(rest, tokens, output, listLevel + 1));
           }
         }
         break;
@@ -303,9 +325,10 @@ function convertBlocks(
         const colCount = table.align?.length || 1;
         const rows = table.children.map((row, rowIndex) =>
           new TableRow({
-            tableHeader: rowIndex === 0,
+            tableHeader: output.repeatTableHeaders && rowIndex === 0,
             children: row.children.map((cell) => {
               const children = inlineRuns(cell.children as PhrasingContent[], tokens, {
+                output,
                 color: rowIndex === 0 ? tokens.heading : tokens.text,
               });
               return new TableCell({
@@ -354,6 +377,10 @@ function convertBlocks(
         break;
       }
       case 'thematicBreak':
+        if (node.data?.hProperties?.className?.includes('manual-page-break')) {
+          blocks.push(new Paragraph({ children: [new PageBreak()] }));
+          break;
+        }
         blocks.push(
           new Paragraph({
             spacing: { before: 120, after: 120 },
@@ -385,10 +412,15 @@ function convertBlocks(
 export function buildDocument(
   markdown: string,
   tokens: DocumentTokens,
-  pageSize: PageSize = 'A4'
+  pageSize: PageSize = 'A4',
+  options: WordOptions = {}
 ): Document {
   const tree = parseMarkdownAst(markdown);
-  const margin = Math.round(tokens.pagePadding * MM_TO_TWIPS);
+  const layout = resolvePrintLayout(options.layout, tokens.pagePadding);
+  const margin = Object.fromEntries(Object.entries(layout.margins).map(([side, size]) => [side, Math.round(size * MM_TO_TWIPS)]));
+  const maxImageWidth = Math.floor((PAGE_WIDTH_MM[pageSize] - layout.margins.left - layout.margins.right) * MM_TO_TWIPS / PX_TO_TWIPS);
+  const height = pageSize === 'A4' ? 297 : 279.4;
+  const maxImageHeight = Math.floor((height - layout.margins.top - layout.margins.bottom) * MM_TO_TWIPS / PX_TO_TWIPS);
   return new Document({
     creator: 'Make 2 PDF',
     title: 'Make 2 PDF Document',
@@ -412,10 +444,14 @@ export function buildDocument(
               pageSize === 'Letter'
                 ? { width: 12240, height: 15840 }
                 : { width: 11906, height: 16838 },
-            margin: { top: margin, bottom: margin, left: margin, right: margin },
+            margin: { ...margin, footer: Math.round(layout.margins.bottom * MM_TO_TWIPS / 2) },
           },
         },
-        children: convertBlocks(tree.children as Child[], tokens),
+        footers: layout.pageNumbers ? { default: new Footer({ children: [new Paragraph({
+          alignment: AlignmentType.CENTER,
+          children: [new TextRun({ children: [PageNumber.CURRENT] })],
+        })] }) } : undefined,
+        children: convertBlocks(tree.children as Child[], tokens, { images: options.images, maxImageWidth, maxImageHeight, repeatTableHeaders: layout.repeatTableHeaders }),
       },
     ],
   });

@@ -9,7 +9,11 @@ import {
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { FileCode2, FileText, Palette, X } from "lucide-react";
+import { FileCode2, FileText, FolderOpen, ImagePlus, LayoutTemplate, ListTree, Palette, X } from "lucide-react";
+import { flushSync } from 'react-dom';
+import { PublishingDialogs, type PublishingView } from './PublishingDialogs';
+import { makeId } from '../../storage/database';
+import { inspectDocument, parseMarkdownAst, readLocalImage, type Finding } from '../../utils/publishing';
 import { useDocumentStore } from "../../store/document-store";
 import { DocThemeProvider, useDocTheme } from "../../themes/theme-provider";
 import { EditorToolbar, EditorStats } from "../editor/EditorToolbar";
@@ -19,7 +23,7 @@ import { DesignInspector } from "../inspector/DesignInspector";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
 import { buildPageCss, exportPdf, PRINT_HINT } from "../../export/pdf";
 import type { EditorCommands } from "../codemirror_editor";
-import type { ExportKind, PanelTab } from "../../types/document";
+import { PAGE_BREAK, resolvePrintLayout, type DocumentRecord, type ExportKind, type PanelTab } from "../../types/document";
 
 const TAB_META: Record<PanelTab, { label: string; icon: typeof FileCode2 }> = {
   editor: { label: "Editor", icon: FileCode2 },
@@ -50,6 +54,24 @@ function WorkspaceInner() {
   const setContent = useDocumentStore((s) => s.setContent);
 
   const { tokens, cssVariables, scopedCss } = useDocTheme();
+  const layout = useMemo(() => resolvePrintLayout(doc.layout, tokens.pagePadding), [doc.layout, tokens.pagePadding]);
+  const parsed = useMemo(() => parseMarkdownAst(doc.content), [doc.content]);
+  const outline = useMemo(() => parsed.children.flatMap(node => node.type === 'heading' ? [{
+    line: node.position?.start.line ?? 1,
+    depth: node.depth,
+    title: node.children.map(child => 'value' in child ? child.value : '').join('') || 'Heading',
+  }] : []), [parsed]);
+  const [visualFindings, setVisualFindings] = useState<Finding[]>([]);
+  const findings = useMemo(() => [...inspectDocument(doc, tokens, parsed), ...visualFindings], [doc, tokens, parsed, visualFindings]);
+  const [publishingView, setPublishingView] = useState<PublishingView | null>(null);
+  const [navigation, setNavigation] = useState<'Files' | 'Outline'>('Outline');
+  const [batch, setBatch] = useState<DocumentRecord[]>([]);
+  const [zoom, setZoom] = useState(100);
+  const batchRef = useRef<HTMLDivElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const documents = useDocumentStore(s => s.documents);
+  const selectDocument = useDocumentStore(s => s.selectDocument);
+
   const commandsRef = useRef<EditorCommands | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -88,15 +110,16 @@ function WorkspaceInner() {
       style.id = styleId;
       document.head.appendChild(style);
     }
-    style.textContent = buildPageCss(doc.pageSize, tokens);
-  }, [doc.pageSize, tokens]);
+    style.textContent = buildPageCss(doc.pageSize, tokens, layout);
+  }, [doc.pageSize, layout, tokens]);
 
   const handleExport = useCallback(
     async (kind: ExportKind) => {
       try {
         if (kind === "pdf") {
-          exportPdf(doc.pageSize, tokens);
+          await waitForPrintAssets(document.querySelector('.ide-preview'));
           notify(PRINT_HINT);
+          await exportPdf(doc.pageSize, tokens, layout);
           return;
         }
         if (kind === "md") {
@@ -105,14 +128,55 @@ function WorkspaceInner() {
           return;
         }
         const { exportDocx } = await import("../../export/docx");
-        await exportDocx(doc.content, doc.name, tokens, doc.pageSize);
+        await exportDocx(doc.content, doc.name, tokens, doc.pageSize, doc);
         notify("Word document exported.");
       } catch {
         notify("Export failed. Please try again.");
       }
     },
-    [doc.content, doc.name, doc.pageSize, tokens, notify],
+    [doc, layout, tokens, notify],
   );
+
+  const goToLine = (line: number) => {
+    setInspectorDrawerOpen(false);
+    setActiveMobileTab('editor');
+    requestAnimationFrame(() => commandsRef.current?.goToLine(line));
+  };
+
+  const insertMarkdown = (markdown: string) => {
+    if (commandsRef.current) commandsRef.current.insert(markdown);
+    else setContent(doc.content + markdown);
+    setInspectorDrawerOpen(false);
+    setActiveMobileTab('editor');
+  };
+
+  async function importImage(file: File) {
+    const documentId = doc.id;
+    try {
+      const image = await readLocalImage(file);
+      const store = useDocumentStore.getState();
+      if (store.document.id !== documentId) {
+        notify('Reopen the original document to insert this image.');
+        return;
+      }
+      const path = `mark2pdf-images/${makeId()}`;
+      store.addImage(path, image);
+      const alt = file.name.replace(/\.[^.]+$/, '').replace(/[[\]\\]/g, ' ').replace(/[-_]/g, ' ');
+      insertMarkdown(`\n\n![${alt}](${path})\n\n`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not insert the image.');
+    }
+  }
+
+  async function printBatch(documents: DocumentRecord[]) {
+    flushSync(() => setBatch(documents));
+    try {
+      await waitForPrintAssets(batchRef.current);
+      await exportPdf(doc.pageSize, tokens, layout, true);
+    } finally {
+      setBatch([]);
+    }
+  }
 
   // Global keyboard shortcuts.
   useEffect(() => {
@@ -181,7 +245,9 @@ function WorkspaceInner() {
   const onDropFile = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragOverFile(false);
-    void importFile(e.dataTransfer.files[0]);
+    const file = e.dataTransfer.files[0];
+    if (file?.type.startsWith('image/')) void importImage(file);
+    else void importFile(file);
   };
 
   const onTabDrop = (target: PanelTab) => {
@@ -275,6 +341,7 @@ function WorkspaceInner() {
           aria-label="Markdown editor panel"
         >
           <EditorToolbar commandsRef={commandsRef} onImportClick={() => fileInputRef.current?.click()} />
+          <div className="editor-view-bar"><span>Markdown</span><button onClick={() => imageInput.current?.click()}><ImagePlus size={15}/> Add image</button></div>
           <div className="ide-editor-body">
             <MarkdownEditor
               value={doc.content}
@@ -293,26 +360,32 @@ function WorkspaceInner() {
           aria-label="Document preview panel"
         >
           <div className="preview-bar">
-            <span className="text-[11px] font-medium tracking-wide opacity-70">
-              LIVE PREVIEW
-            </span>
-            <span className="preview-bar-meta">
-              {doc.pageSize} · {pageCount} {pageCount === 1 ? "page" : "pages"}
-            </span>
+            <strong>Print preview</strong>
+            <span className="preview-bar-meta">{doc.pageSize} · {pageCount} est.</span>
+            <div className="preview-zoom" aria-label="Preview zoom">
+              <button aria-label="Zoom out" disabled={zoom <= 60} onClick={() => setZoom(zoom - 10)}>−</button>
+              <button aria-label="Reset zoom" onClick={() => setZoom(100)}>{zoom}%</button>
+              <button aria-label="Zoom in" disabled={zoom >= 150} onClick={() => setZoom(zoom + 10)}>+</button>
+            </div>
           </div>
           <div className="preview-scroll">
+            <div className="preview-sheet" style={{ width: `${zoom}%` }}>
             <DocumentPreview
               content={doc.content}
               cssVariables={cssVariables}
               scopedCss={scopedCss}
               pageSize={doc.pageSize}
               onPageCountChange={setPageCount}
+              onFindings={setVisualFindings}
+              layout={layout}
+              images={doc.images}
             />
+            </div>
           </div>
         </section>
       );
     }
-    return <DesignInspector onExport={() => void handleExport("pdf")} />;
+    return <DesignInspector findings={findings} onGoTo={goToLine} onInsertBreak={() => insertMarkdown(`\n\n${PAGE_BREAK}\n\n`)} />;
   };
 
   return (
@@ -328,7 +401,20 @@ function WorkspaceInner() {
         if (e.currentTarget === e.target) setDragOverFile(false);
       }}
       onDrop={onDropFile}
+      onPasteCapture={event => {
+        const file = Array.from(event.clipboardData.files).find(item => item.type.startsWith('image/'));
+        if (file) {
+          event.preventDefault();
+          event.stopPropagation();
+          void importImage(file);
+        }
+      }}
     >
+      <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/bmp" hidden aria-label="Insert local image" onChange={event => {
+        const file = event.target.files?.[0];
+        if (file) void importImage(file);
+        event.target.value = '';
+      }}/>
       <input
         ref={fileInputRef}
         type="file"
@@ -344,6 +430,7 @@ function WorkspaceInner() {
       <WorkspaceToolbar
         onImportClick={() => fileInputRef.current?.click()}
         onExport={(kind) => void handleExport(kind)}
+        onPublishing={setPublishingView}
         onToggleInspector={() => {
           if (isTablet || isMobile) {
             setActiveMobileTab("design");
@@ -411,7 +498,6 @@ function WorkspaceInner() {
           );
         })}
         <div className="ml-auto flex items-center gap-2 pr-2 text-[11px] opacity-60">
-          <span className="hidden md:inline">Drag tabs to reorder</span>
           {preferences.inspectorCollapsed && (
             <button
               type="button"
@@ -424,6 +510,22 @@ function WorkspaceInner() {
         </div>
       </nav>
 
+      <div className="workspace-body">
+      <aside className="studio-navigation" aria-label="Document navigation">
+        <div className="navigation-actions">
+          <button aria-pressed={navigation === 'Files'} onClick={() => setNavigation('Files')}><FolderOpen size={17}/> Files</button>
+          <button aria-pressed={navigation === 'Outline'} onClick={() => setNavigation('Outline')}><ListTree size={17}/> Outline</button>
+          <button onClick={() => setPublishingView('Templates')}><LayoutTemplate size={17}/> Templates</button>
+        </div>
+        {navigation === 'Outline' ? <div className="navigation-list">
+          <h2>Document outline</h2>
+          {outline.map(heading => <button key={heading.line} style={{ paddingLeft: 8 + Math.min(heading.depth - 1, 3) * 8 }} onClick={() => goToLine(heading.line)}>{heading.title}</button>)}
+          {!outline.length && <p>No headings yet</p>}
+        </div> : <div className="navigation-list">
+          <h2>Local documents</h2>
+          {documents.map(item => <button key={item.id} aria-current={item.id === doc.id ? 'true' : undefined} onClick={() => void selectDocument(item.id)}>{item.name}</button>)}
+        </div>}
+      </aside>
       <div
         className="workspace-grid"
         ref={gridRef}
@@ -466,6 +568,13 @@ function WorkspaceInner() {
         ))}
       </div>
 
+      </div>
+      {publishingView && <PublishingDialogs view={publishingView} onClose={() => setPublishingView(null)} onBatch={printBatch}/>}
+      {batch.length > 0 && <div className="batch-print" ref={batchRef} aria-hidden="true">{batch.map((item, index) =>
+        <section className="batch-paper" key={index}>
+          <DocumentPreview content={item.content} cssVariables={cssVariables} images={item.images} pageSize={doc.pageSize} scopedCss={scopedCss} layout={layout}/>
+        </section>)}</div>}
+
       {inspectorDrawerOpen && (
         <div
           className="inspector-overlay"
@@ -488,7 +597,7 @@ function WorkspaceInner() {
                 <X size={16} />
               </button>
             </div>
-            <DesignInspector onExport={() => void handleExport("pdf")} />
+            <DesignInspector findings={findings} onGoTo={goToLine} onInsertBreak={() => insertMarkdown(`\n\n${PAGE_BREAK}\n\n`)} />
           </div>
         </div>
       )}
@@ -541,10 +650,10 @@ function WorkspaceInner() {
           <div className="drop-card">
             <FileText size={28} />
             <p className="text-sm font-medium">
-              Drop a Markdown file to import
+              Drop Markdown or an image
             </p>
             <p className="text-xs opacity-70">
-              .md or .markdown · stays on your device
+              .md, .markdown, PNG, JPEG, GIF, BMP
             </p>
           </div>
         </div>
@@ -557,6 +666,14 @@ function WorkspaceInner() {
       )}
     </div>
   );
+}
+
+async function waitForPrintAssets(container: Element | null) {
+  const assets = Array.from(container?.querySelectorAll('img') ?? []).map(image => image.decode().catch(() => undefined));
+  const ready = Promise.allSettled([...assets, document.fonts.ready]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([ready, new Promise(resolve => { timer = setTimeout(resolve, 4000); })]);
+  if (timer) clearTimeout(timer);
 }
 
 export function DocsWorkspace() {
